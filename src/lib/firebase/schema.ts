@@ -20,6 +20,7 @@
  *   projects/{projectId}/analysisRuns/{runId}/results/{resultId}
  *   projects/{projectId}/designResults/{designId}
  *   projects/{projectId}/structuralModel/generalNotes      ← General Notes panel input (Phase 11 merge, single doc — একটা project এ একটাই সেট criteria/cover/material)
+ *   projects/{projectId}/structuralModel/foundationSettings ← Phase 6f — project-wide default allowable soil bearing pressure (single doc, per-footing override হলে সেটা design panel এর local input এ থাকে, এখানে না)
  *
  *   --- DEPRECATED (Hub-Structural Integration Phase 0) ---
  *   projects/{projectId}/hubSync/outgoing                 ← @deprecated dead path — nothing reads this
@@ -103,6 +104,9 @@ export const firestorePaths = {
 
   generalNotes: (projectId: string) =>
     `projects/${projectId}/structuralModel/generalNotes`,
+
+  foundationSettings: (projectId: string) =>
+    `projects/${projectId}/structuralModel/foundationSettings`,
 
   /** @deprecated Dead path — nothing reads projects/{id}/hubSync/outgoing. Kept only so src/lib/hub/sync.ts still compiles until its callers migrate (see that file's header). Use the hubModule* paths below for new code. */
   hubSyncOutgoing: (projectId: string) =>

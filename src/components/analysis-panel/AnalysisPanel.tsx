@@ -33,6 +33,8 @@ import { TorsionCheckPanel } from "./TorsionCheckPanel";
 import { PerformanceBasedDesignPanel } from "./PerformanceBasedDesignPanel";
 import { useHubAnalysisSuggestions } from "@/lib/hub/useHubAnalysisSuggestions";
 import { useAutoLoadSyncStatusStore } from "@/lib/loads/useAutoLoadSyncStatusStore";
+import { applyLoadCombination } from "@/lib/loads/applyLoadCombination";
+import type { LoadCombination } from "@/lib/loads/loadCombinations";
 import { useSupportOverrideStore } from "@/lib/analysis/useSupportOverrideStore";
 import { ViewportTopBar, type ViewportTopBarItem } from "@/components/viewport/ViewportTopBar";
 
@@ -109,6 +111,8 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
   const materials = useLibraryStore((s) => s.materialLibrary.materials);
   const sections = useLibraryStore((s) => s.sectionLibrary.sections);
   const loadCases = useLoadStore((s) => s.loadCases);
+  const loadPatterns = useLoadStore((s) => s.patternLibrary.patterns);
+  const loadCombinations = useLoadStore((s) => s.combinationLibrary.combinations);
 
   // Phase 7 (ecosystem sync plan) — Hub থেকে real-time siteInfo/
   // bnbcSettings subscribe করে dependency OUTDATED status ও
@@ -124,6 +128,15 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
   const supportOverrides = useSupportOverrideStore((s) => s.overrides);
 
   const [analysisType, setAnalysisType] = useState<AnalysisTypeOption>("linear-static");
+  // Phase 6f — কোন LoadCombination দিয়ে রান হবে সেটা এখন explicit
+  // বেছে নিতে হয় (আগে কোনো combination-ই apply হতো না, raw
+  // loadCases সরাসরি সলভ হতো)। ডিফল্ট প্রথম enabled LRFD combination
+  // (member design এর জন্য এটাই সবচেয়ে সাধারণ ব্যবহার)।
+  const [selectedCombinationId, setSelectedCombinationId] = useState<string>("");
+  const activeCombination: LoadCombination | null =
+    loadCombinations.find((c) => c.combinationId === selectedCombinationId) ??
+    loadCombinations.find((c) => c.isEnabled) ??
+    null;
   const [numModes, setNumModes] = useState(12);
   const [seismicZone, setSeismicZone] = useState<SeismicZone>("3");
   const [siteClass, setSiteClass] = useState<SiteClass>("SC");
@@ -185,6 +198,7 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
   }
 
   const setSharedElementEndForces = useAnalysisResultStore((s) => s.setElementEndForces);
+  const setSharedReactionData = useAnalysisResultStore((s) => s.setReactionData);
   const setVizLinearStatic = useAnalysisVisualizationStore((s) => s.setLinearStaticResult);
   const setVizModal = useAnalysisVisualizationStore((s) => s.setModalResult);
   const setVizBuckling = useAnalysisVisualizationStore((s) => s.setBucklingResult);
@@ -197,6 +211,16 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
     setIsRunning(true);
     setLastAnalysisRunAt(new Date().toISOString());
     clearAllResults();
+    // Phase 6f — solver নিজে combination-aware না, তাই এখানে raw
+    // loadCases-কে নির্বাচিত combination দিয়ে factor করে নেওয়া হয়
+    // solver-এ পাঠানোর আগে। কোনো combination সিলেক্ট করা না থাকলে
+    // (edge case, combination library খালি হলে) raw loadCases দিয়েই
+    // চালানো হয় — আগের আচরণের সাথে backward compatible, কিন্তু এই
+    // ক্ষেত্রে ফলাফল কোনো নির্দিষ্ট LRFD/ASD combination প্রতিনিধিত্ব
+    // করে না, সেটা runnableCheck/UI তে সতর্ক করা আছে।
+    const effectiveLoadCases = activeCombination
+      ? applyLoadCombination(loadCases, loadPatterns, activeCombination).factoredLoadCases
+      : loadCases;
     try {
       if (analysisType === "linear-static") {
         const r = await runLinearStaticAnalysis(
@@ -204,12 +228,13 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
           elements,
           materials,
           sections,
-          loadCases,
+          effectiveLoadCases,
           supportOverrides
         );
         setLinearStaticResult(r);
         if (r.success) setVizLinearStatic(r);
-        if (r.success && r.elementEndForces) setSharedElementEndForces(r.elementEndForces, "Linear Static");
+        if (r.success && r.elementEndForces) setSharedElementEndForces(r.elementEndForces, `Linear Static (${activeCombination?.name ?? "no combination"})`);
+        if (r.success) setSharedReactionData(r.reactionForces ?? null, r.nodes ?? null);
         if (r.success) {
           persistAnalysisResult(projectId, "linear-static", r).catch((e) =>
             console.error("Failed to persist linear-static result:", e)
@@ -221,7 +246,7 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
           elements,
           materials,
           sections,
-          loadCases,
+          effectiveLoadCases,
           numModes,
           supportOverrides
         );
@@ -238,7 +263,7 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
           elements,
           materials,
           sections,
-          loadCases,
+          effectiveLoadCases,
           numModes,
           supportOverrides
         );
@@ -250,17 +275,17 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
           );
         }
       } else if (analysisType === "pdelta") {
-        const r = await runPDeltaAnalysis(projectId, elements, materials, sections, loadCases, supportOverrides);
+        const r = await runPDeltaAnalysis(projectId, elements, materials, sections, effectiveLoadCases, supportOverrides);
         setPdeltaResult(r);
         if (r.success) setVizPdelta(r);
-        if (r.success && r.elementEndForces) setSharedElementEndForces(r.elementEndForces, "P-Delta");
+        if (r.success && r.elementEndForces) setSharedElementEndForces(r.elementEndForces, `P-Delta (${activeCombination?.name ?? "no combination"})`);
         if (r.success) {
           persistAnalysisResult(projectId, "pdelta", r).catch((e) =>
             console.error("Failed to persist pdelta result:", e)
           );
         }
       } else if (analysisType === "response-spectrum") {
-        const r = await runResponseSpectrumAnalysis(projectId, elements, materials, sections, loadCases, {
+        const r = await runResponseSpectrumAnalysis(projectId, elements, materials, sections, effectiveLoadCases, {
           seismicZone,
           siteClass,
           directionDof,
@@ -269,20 +294,20 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
         });
         setRsaResult(r);
         if (r.success) setVizResponseSpectrum(r);
-        if (r.success && r.elementEndForces) setSharedElementEndForces(r.elementEndForces, "Response Spectrum");
+        if (r.success && r.elementEndForces) setSharedElementEndForces(r.elementEndForces, `Response Spectrum (${activeCombination?.name ?? "no combination"})`);
         if (r.success) {
           persistAnalysisResult(projectId, "response-spectrum", r).catch((e) =>
             console.error("Failed to persist response-spectrum result:", e)
           );
         }
       } else if (analysisType === "nonlinear-static") {
-        const r = await runNonlinearStaticAnalysis(projectId, elements, materials, sections, loadCases, {
+        const r = await runNonlinearStaticAnalysis(projectId, elements, materials, sections, effectiveLoadCases, {
           numLoadSteps,
           supportOverrides,
         });
         setNonlinearResult(r);
         if (r.success) setVizNonlinearStatic(r);
-        if (r.success && r.elementEndForces) setSharedElementEndForces(r.elementEndForces, "Nonlinear Static");
+        if (r.success && r.elementEndForces) setSharedElementEndForces(r.elementEndForces, `Nonlinear Static (${activeCombination?.name ?? "no combination"})`);
         if (r.success) {
           persistAnalysisResult(projectId, "nonlinear-static", r).catch((e) =>
             console.error("Failed to persist nonlinear-static result:", e)
@@ -294,7 +319,7 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
           setPushoverResult({ success: false, errorMessage: "Please select a control point.", warnings: [] });
           return;
         }
-        const r = await runPushoverAnalysis(projectId, elements, materials, sections, loadCases, {
+        const r = await runPushoverAnalysis(projectId, elements, materials, sections, effectiveLoadCases, {
           controlPoint,
           controlDof,
           targetControlDisplacementM: targetDisplacementMm / 1000,
@@ -334,6 +359,27 @@ export function AnalysisPanel({ projectId }: AnalysisPanelProps) {
 
         <h3 className="text-sm font-medium text-slate-200 mb-1">{ANALYSIS_TYPE_LABELS[analysisType]}</h3>
         <p className="text-xs text-slate-500 mb-3">{ANALYSIS_TYPE_DESCRIPTIONS[analysisType]}</p>
+
+        <div className="mb-3">
+          <label className="block text-xs text-slate-500 mb-1.5">Load Combination</label>
+          <select
+            value={activeCombination?.combinationId ?? ""}
+            onChange={(e) => setSelectedCombinationId(e.target.value)}
+            className="w-full rounded-md bg-slate-900 border border-slate-800 text-slate-200 text-sm px-2.5 py-2"
+          >
+            {loadCombinations.length === 0 && <option value="">No combinations defined</option>}
+            {loadCombinations.map((combo) => (
+              <option key={combo.combinationId} value={combo.combinationId}>
+                {combo.name}
+                {combo.source === "asd-service-default" ? " (ASD/service)" : ""}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-slate-500 mt-1">
+            Reactions and member forces from this run reflect this combination&apos;s factored loads. Use an
+            ASD/service combination (factor 1.0) for footing/foundation bearing checks.
+          </p>
+        </div>
 
         {(analysisType === "modal" || analysisType === "buckling" || analysisType === "response-spectrum") && (
           <div className="mb-3">

@@ -1,14 +1,19 @@
 /**
- * Load Combination Generator (Phase 3 — Section 5, শেষ আইটেম)
+ * Load Combination Generator (Phase 3 — Section 5, শেষ আইটেম; Phase 6f
+ * এ ASD/service combination যোগ হয়েছে Isolated Footing bearing check
+ * এর জন্য)
  *
  * ACI 318-19 (Section 5.3) ও BNBC 2020 (Part 6, Chapter 2) এর LRFD
  * (Load and Resistance Factor Design) load combination — এটাই বাংলাদেশে
- * (BNBC 2020) এবং US কোডে (ACI 318-19) প্রচলিত প্রধান পদ্ধতি।
+ * (BNBC 2020) এবং US কোডে (ACI 318-19) প্রচলিত প্রধান পদ্ধতি, member
+ * design (flexure/shear/axial) এর জন্য ব্যবহৃত হয়।
  *
- * ASD (Allowable Stress Design) combination এই মডিউলে দেওয়া হয়নি —
- * BNBC 2020/ACI 318-19 উভয়ই LRFD-কে প্রধান পদ্ধতি হিসেবে সুপারিশ করে
- * আধুনিক ডিজাইনে, তাই v1 তে শুধু LRFD। ASD প্রয়োজন হলে ভবিষ্যতে
- * যোগ করা যাবে (কাঠামো একই থাকবে, শুধু factor ভিন্ন)।
+ * ASD (Allowable Stress Design) / service-level combination — সব
+ * factor = 1.0, ASCE 7-22 Section 2.4.1 এর প্রচলিত সেট অনুসরণ করে
+ * (D, D+L, D+L+W, D+L+E ইত্যাদি)। এগুলো member design এ ব্যবহৃত হয় না
+ * (LRFD-ই primary), কিন্তু soil bearing pressure check (ACI 318-19
+ * §13.3.1.1, allowable-stress-স্টাইল) unfactored/service reaction
+ * চায় — তাই isolated footing sizing-এর জন্য এই combination দরকার।
  */
 
 export interface LoadCombinationFactor {
@@ -21,7 +26,7 @@ export interface LoadCombination {
   name: string; // যেমন "1.2D + 1.6L", "0.9D + 1.0E"
   formula: string; // মানুষের পড়ার জন্য, যেমন "1.2*Dead + 1.6*Live"
   factors: LoadCombinationFactor[];
-  source: "aci-318-19-default" | "bnbc-2020-default" | "user-defined";
+  source: "aci-318-19-default" | "bnbc-2020-default" | "asd-service-default" | "user-defined";
   isEnabled: boolean; // ইউজার চাইলে কিছু ডিফল্ট কম্বিনেশন বন্ধ রাখতে পারবেন (যেমন seismic combination যদি প্রজেক্টে earthquake লোড না থাকে)
 }
 
@@ -122,6 +127,110 @@ export function generateDefaultLoadCombinations(): LoadCombination[] {
   return combos.map((combo, index) => ({
     ...combo,
     combinationId: `combo-${now}-${index}`,
+  }));
+}
+
+/**
+ * ASCE 7-22 §2.4.1 এর প্রধান service-level (ASD, সব factor = 1.0)
+ * combination। LRFD সেটের প্যাটার্ন অনুসরণ করে (একই patternCategory
+ * নাম ব্যবহার করে), যাতে একই loadCases ডেটা দিয়ে backend এ দুই
+ * ধরনের combination-ই solve করা যায়। এই সেট শুধু soil bearing
+ * pressure check (isolated/combined/strip/mat footing sizing) এর
+ * জন্য — member design (flexure/shear) এ ব্যবহৃত হয় না, সেখানে
+ * LRFD-ই থাকবে।
+ */
+export function generateDefaultAsdLoadCombinations(): LoadCombination[] {
+  const now = Date.now();
+  const combos: Omit<LoadCombination, "combinationId">[] = [
+    {
+      name: "D",
+      formula: "1.0 × Dead",
+      factors: [{ patternCategory: "dead", factor: 1.0 }],
+      source: "asd-service-default",
+      isEnabled: true,
+    },
+    {
+      name: "D + L",
+      formula: "1.0 × Dead + 1.0 × Live",
+      factors: [
+        { patternCategory: "dead", factor: 1.0 },
+        { patternCategory: "live", factor: 1.0 },
+      ],
+      source: "asd-service-default",
+      isEnabled: true,
+    },
+    {
+      name: "D + L + (Lr or S or R)",
+      formula: "1.0 × Dead + 1.0 × Live + 1.0 × (Snow or Rain)",
+      factors: [
+        { patternCategory: "dead", factor: 1.0 },
+        { patternCategory: "live", factor: 1.0 },
+        { patternCategory: "snow", factor: 1.0 },
+        { patternCategory: "rain", factor: 1.0 },
+      ],
+      source: "asd-service-default",
+      isEnabled: true,
+    },
+    {
+      name: "D + 0.75L + 0.75W + 0.75(Lr or S or R)",
+      formula: "1.0 × Dead + 0.75 × Live + 0.75 × Wind + 0.75 × (Snow or Rain)",
+      factors: [
+        { patternCategory: "dead", factor: 1.0 },
+        { patternCategory: "live", factor: 0.75 },
+        { patternCategory: "wind", factor: 0.75 },
+        { patternCategory: "snow", factor: 0.75 },
+        { patternCategory: "rain", factor: 0.75 },
+      ],
+      source: "asd-service-default",
+      isEnabled: true,
+    },
+    {
+      name: "D + 0.7E",
+      formula: "1.0 × Dead + 0.7 × Earthquake",
+      factors: [
+        { patternCategory: "dead", factor: 1.0 },
+        { patternCategory: "earthquake", factor: 0.7 },
+      ],
+      source: "asd-service-default",
+      isEnabled: true,
+    },
+    {
+      name: "D + 0.75L + 0.75(0.7E) + 0.75S",
+      formula: "1.0 × Dead + 0.75 × Live + 0.525 × Earthquake + 0.75 × Snow",
+      factors: [
+        { patternCategory: "dead", factor: 1.0 },
+        { patternCategory: "live", factor: 0.75 },
+        { patternCategory: "earthquake", factor: 0.525 },
+        { patternCategory: "snow", factor: 0.75 },
+      ],
+      source: "asd-service-default",
+      isEnabled: true,
+    },
+    {
+      name: "0.6D + 0.6W",
+      formula: "0.6 × Dead + 0.6 × Wind",
+      factors: [
+        { patternCategory: "dead", factor: 0.6 },
+        { patternCategory: "wind", factor: 0.6 },
+      ],
+      source: "asd-service-default",
+      isEnabled: true,
+    },
+    {
+      name: "0.6D + 0.7E",
+      formula: "0.6 × Dead + 0.7 × Earthquake",
+      factors: [
+        { patternCategory: "dead", factor: 0.6 },
+        { patternCategory: "earthquake", factor: 0.7 },
+      ],
+      source: "asd-service-default",
+      isEnabled: true,
+    },
+  ];
+
+  return combos.map((combo, index) => ({
+    ...combo,
+    combinationId: `asd-combo-${now}-${index}`,
   }));
 }
 

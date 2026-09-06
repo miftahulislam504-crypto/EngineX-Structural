@@ -1,15 +1,22 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useElementsStore } from "@/lib/elements/useElementsStore";
 import { useLibraryStore } from "@/lib/library/useLibraryStore";
 import { runFootingDesign, type FootingDesignReport } from "@/lib/design/footingDesign";
-import type { FootingElement } from "@/lib/types/element";
+import type { ColumnElement, FootingElement } from "@/lib/types/element";
 import { generateFootingDetailing } from "@/lib/detailing/generateFootingDetailing";
 import { useDetailingStore } from "@/lib/detailing/useDetailingStore";
 import { persistDesignResult } from "@/lib/design/firestore";
 import { persistDetailingResult } from "@/lib/detailing/firestore";
 import { useProjectIdStore } from "@/lib/projects/useProjectIdStore";
+import { useAnalysisResultStore } from "@/lib/analysis/useAnalysisResultStore";
+import { lookupFootingColumnReaction } from "@/lib/design/footingColumnReactionLookup";
+import { useFoundationSettingsStore } from "@/lib/design/useFoundationSettingsStore";
+import {
+  fetchFoundationSettings,
+  saveFoundationSettings,
+} from "@/lib/design/foundationSettingsFirestore";
 
 function fmt(v: number, decimals = 1): string {
   return Number.isFinite(v) ? v.toFixed(decimals) : "—";
@@ -18,12 +25,21 @@ function fmt(v: number, decimals = 1): string {
 /**
  * Phase 6e — Footing Design panel। ACI 318-19 Chapter 13. এই app
  * কোনো geotechnical analysis করে না — allowable bearing pressure
- * geotechnical report থেকে ইঞ্জিনিয়ার সরবরাহ করেন। Column axial
- * reaction (service ও factored, উভয়) ও ম্যানুয়ালি দিতে হয় — Beam/
- * Column panel এর মতো auto-populate নেই কারণ base support reaction
- * elementEndForces এ column-এর শেষ প্রান্তের axial force থেকে
- * ইঞ্জিনিয়ারকে নিজে পড়ে আনতে হবে (কোনো dedicated reaction-force
- * output এখনো নেই backend এ)।
+ * geotechnical report থেকে ইঞ্জিনিয়ার সরবরাহ করেন (project-wide
+ * ডিফল্ট হিসেবে সেভ করা যায়, প্রতিটা ফুটিং এ override করার সুযোগও
+ * থাকে)।
+ *
+ * Phase 6f — Column axial reaction (service ও factored) এখন
+ * geometry-matching দিয়ে auto-fill করা যায় (footingColumnReactionLookup.ts):
+ * প্রতিবার "Fill from Analysis" চাপলে সর্বশেষ Linear Static run এর
+ * reaction store (useAnalysisResultStore) থেকে matched column-এর
+ * axial reaction টেনে আনা হয়। যেহেতু একই store এ একবারে একটাই run-এর
+ * ডেটা থাকে, service (ASD combo) ও factored (LRFD combo) — দুটো
+ * আলাদা "Fill" বাটন, ইঞ্জিনিয়ারকে দুইবার Analysis panel এ গিয়ে
+ * উপযুক্ত combination দিয়ে রান করে ফিরে আসতে হয়। Auto-fill সবসময়
+ * override করা যায় — ম্যাচ না পাওয়া গেলে (elements sync মিসম্যাচ,
+ * বা model এ ভিন্ন geometry) ফিল্ড খালি/অপরিবর্তিত থাকে এবং একটা
+ * সতর্কতা দেখানো হয়, silently ভুল মান বসানো হয় না।
  */
 export function FootingDesignPanel() {
   const elements = useElementsStore((s) => s.elements);
@@ -35,6 +51,10 @@ export function FootingDesignPanel() {
     () => elements.filter((e): e is FootingElement => e.category === "footing"),
     [elements]
   );
+  const columns = useMemo(
+    () => elements.filter((e): e is ColumnElement => e.category === "column"),
+    [elements]
+  );
 
   const [selectedFootingId, setSelectedFootingId] = useState<string>("");
   const selectedFooting = footings.find((f) => f.elementId === selectedFootingId) ?? null;
@@ -43,6 +63,44 @@ export function FootingDesignPanel() {
     : undefined;
   const isConcrete = footingMaterial?.type === "concrete";
 
+  // Phase 6f — সর্বশেষ Linear Static run এর reaction ডেটা ও কোন
+  // combination দিয়ে run হয়েছে তার লেবেল (AnalysisPanel এ combination
+  // নাম sourceAnalysisType এ embed করা হয়, দেখুন useAnalysisResultStore.ts)।
+  const reactionForces = useAnalysisResultStore((s) => s.reactionForces);
+  const analysisNodes = useAnalysisResultStore((s) => s.nodes);
+  const reactionSourceLabel = useAnalysisResultStore((s) => s.sourceAnalysisType);
+  const [fillMessage, setFillMessage] = useState<string | null>(null);
+
+  // Phase 6f — project-wide default allowable bearing pressure।
+  // প্রথমবার panel mount হলে Firestore থেকে fetch করা হয় (Load Store
+  // এর মতো fully client-reflected global store না — এই সেটিং শুধু
+  // এই panel এই ব্যবহৃত, তাই lazy fetch যথেষ্ট, app-wide subscription
+  // দরকার নেই)।
+  const foundationSettings = useFoundationSettingsStore((s) => s.settings);
+  const setFoundationSettings = useFoundationSettingsStore((s) => s.setSettings);
+  const foundationSettingsLoading = useFoundationSettingsStore((s) => s.isLoading);
+  const setFoundationSettingsLoading = useFoundationSettingsStore((s) => s.setLoading);
+  const [bearingOverridden, setBearingOverridden] = useState(false);
+
+  useEffect(() => {
+    if (!projectId) return;
+    let cancelled = false;
+    setFoundationSettingsLoading(true);
+    fetchFoundationSettings(projectId)
+      .then((settings) => {
+        if (cancelled) return;
+        setFoundationSettings(settings);
+      })
+      .catch((e) => console.error("Failed to fetch foundation settings:", e))
+      .finally(() => {
+        if (!cancelled) setFoundationSettingsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
   const [servicePointLoadKN, setServicePointLoadKN] = useState("");
   const [factoredPointLoadKN, setFactoredPointLoadKN] = useState("");
   const [allowableBearingPressureKPa, setAllowableBearingPressureKPa] = useState("");
@@ -50,6 +108,56 @@ export function FootingDesignPanel() {
   const [columnWidthMm, setColumnWidthMm] = useState("400");
   const [columnDepthMm, setColumnDepthMm] = useState("400");
   const [effectiveCoverMm, setEffectiveCoverMm] = useState("75");
+
+  // Project-wide default bearing pressure লোড হলে, ইঞ্জিনিয়ার এখনো
+  // ম্যানুয়ালি override না করা থাকলে সেটাই field এ বসিয়ে দেওয়া হয়।
+  // bearingOverridden true হয়ে গেলে (ইঞ্জিনিয়ার নিজে টাইপ করেছেন)
+  // আর কখনো silently overwrite করা হয় না।
+  useEffect(() => {
+    if (bearingOverridden) return;
+    if (foundationSettings) {
+      setAllowableBearingPressureKPa(String(foundationSettings.defaultAllowableBearingPressureKPa));
+    }
+  }, [foundationSettings, bearingOverridden]);
+
+  async function handleSaveAsProjectDefault() {
+    if (!projectId) return;
+    const value = Number(allowableBearingPressureKPa);
+    if (!Number.isFinite(value) || value <= 0) return;
+    const settings = { defaultAllowableBearingPressureKPa: value };
+    try {
+      await saveFoundationSettings(projectId, settings);
+      setFoundationSettings(settings);
+      setBearingOverridden(false); // এখন থেকে এটাই নতুন project default, override অবস্থা রিসেট
+    } catch (e) {
+      console.error("Failed to save foundation settings:", e);
+    }
+  }
+
+  function handleFillReaction(target: "service" | "factored") {
+    if (!selectedFooting) return;
+    if (!analysisNodes || !reactionForces) {
+      setFillMessage("সর্বশেষ কোনো Linear Static analysis run পাওয়া যায়নি। আগে Analysis panel থেকে একটা run করুন।");
+      return;
+    }
+    const match = lookupFootingColumnReaction(selectedFooting, columns, analysisNodes, reactionForces);
+    if (!match) {
+      setFillMessage(
+        "এই footing এর সাথে মেলে এমন কোনো column base reaction পাওয়া যায়নি — geometry মিলছে না, তাই মান ম্যানুয়ালি দিন।"
+      );
+      return;
+    }
+    if (target === "service") {
+      setServicePointLoadKN(match.axialReactionKN.toFixed(2));
+    } else {
+      setFactoredPointLoadKN(match.axialReactionKN.toFixed(2));
+    }
+    setFillMessage(
+      `"${match.matchedColumnLabel}" কলাম থেকে ${match.axialReactionKN.toFixed(2)} kN বসানো হয়েছে (উৎস: ${
+        reactionSourceLabel ?? "সর্বশেষ run"
+      })। এই মান সঠিক combination থেকে এসেছে কিনা যাচাই করুন।`
+    );
+  }
 
   const [report, setReport] = useState<FootingDesignReport | null>(null);
 
@@ -149,38 +257,83 @@ export function FootingDesignPanel() {
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="block text-xs text-text-muted mb-1">Service Axial Load Pa (kN)</label>
-              <input
-                type="number"
-                step="any"
-                value={servicePointLoadKN}
-                onChange={(e) => setServicePointLoadKN(e.target.value)}
-                placeholder="unfactored"
-                className="w-full rounded-md bg-surface-card border border-surface-border text-text-primary text-xs px-2 py-1.5"
-              />
+              <div className="flex gap-1">
+                <input
+                  type="number"
+                  step="any"
+                  value={servicePointLoadKN}
+                  onChange={(e) => setServicePointLoadKN(e.target.value)}
+                  placeholder="unfactored"
+                  className="w-full rounded-md bg-surface-card border border-surface-border text-text-primary text-xs px-2 py-1.5"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleFillReaction("service")}
+                  title="Fill from the most recent Linear Static analysis run (use an ASD/service combination)"
+                  className="shrink-0 rounded-md border border-surface-border px-2 text-xs text-text-muted hover:text-text-primary"
+                >
+                  Fill
+                </button>
+              </div>
             </div>
             <div>
               <label className="block text-xs text-text-muted mb-1">Factored Axial Load Pu (kN)</label>
-              <input
-                type="number"
-                step="any"
-                value={factoredPointLoadKN}
-                onChange={(e) => setFactoredPointLoadKN(e.target.value)}
-                className="w-full rounded-md bg-surface-card border border-surface-border text-text-primary text-xs px-2 py-1.5"
-              />
+              <div className="flex gap-1">
+                <input
+                  type="number"
+                  step="any"
+                  value={factoredPointLoadKN}
+                  onChange={(e) => setFactoredPointLoadKN(e.target.value)}
+                  className="w-full rounded-md bg-surface-card border border-surface-border text-text-primary text-xs px-2 py-1.5"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleFillReaction("factored")}
+                  title="Fill from the most recent Linear Static analysis run (use an LRFD combination)"
+                  className="shrink-0 rounded-md border border-surface-border px-2 text-xs text-text-muted hover:text-text-primary"
+                >
+                  Fill
+                </button>
+              </div>
             </div>
           </div>
 
+          {fillMessage && (
+            <p className="text-xs text-text-muted bg-surface-card border border-surface-border rounded-md px-2.5 py-2">
+              {fillMessage}
+              {reactionSourceLabel && <> Last run: {reactionSourceLabel}.</>}
+            </p>
+          )}
+
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-xs text-text-muted mb-1">Allowable Bearing Pressure qa (kPa)</label>
-              <input
-                type="number"
-                step="any"
-                value={allowableBearingPressureKPa}
-                onChange={(e) => setAllowableBearingPressureKPa(e.target.value)}
-                placeholder="from geotech report"
-                className="w-full rounded-md bg-surface-card border border-surface-border text-text-primary text-xs px-2 py-1.5"
-              />
+              <label className="block text-xs text-text-muted mb-1">
+                Allowable Bearing Pressure qa (kPa){" "}
+                {!bearingOverridden && foundationSettings && !foundationSettingsLoading && (
+                  <span className="text-text-muted">(project default)</span>
+                )}
+              </label>
+              <div className="flex gap-1">
+                <input
+                  type="number"
+                  step="any"
+                  value={allowableBearingPressureKPa}
+                  onChange={(e) => {
+                    setAllowableBearingPressureKPa(e.target.value);
+                    setBearingOverridden(true);
+                  }}
+                  placeholder="from geotech report"
+                  className="w-full rounded-md bg-surface-card border border-surface-border text-text-primary text-xs px-2 py-1.5"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveAsProjectDefault}
+                  title="Save this value as the project-wide default for all footings"
+                  className="shrink-0 rounded-md border border-surface-border px-2 text-xs text-text-muted hover:text-text-primary"
+                >
+                  Set default
+                </button>
+              </div>
             </div>
             <div>
               <label className="block text-xs text-text-muted mb-1">Effective Cover (mm)</label>

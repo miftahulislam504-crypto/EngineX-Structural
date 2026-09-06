@@ -13,7 +13,7 @@ import { db } from "@/lib/firebase/client";
 import { firestorePaths } from "@/lib/firebase/schema";
 import type { LoadPattern, LoadCase } from "@/lib/types/load";
 import type { LoadCombination } from "@/lib/loads/loadCombinations";
-import { generateDefaultLoadCombinations } from "@/lib/loads/loadCombinations";
+import { generateDefaultLoadCombinations, generateDefaultAsdLoadCombinations } from "@/lib/loads/loadCombinations";
 
 /**
  * NOTE: এই ফাইলে আগে ভুলবশত "use client" ডিরেক্টিভ ছিল (geometry/
@@ -85,10 +85,17 @@ export function createDefaultLoadPatternLibrary(): LoadPatternLibrary {
  * গুলো দিয়ে শুরু করা হচ্ছে — কারণ এগুলো standard এবং প্রায় সব
  * প্রজেক্টেই প্রয়োজন হয়, ইউজারকে বারবার ম্যানুয়ালি টাইপ করানো
  * অপ্রয়োজনীয় friction তৈরি করত।
+ *
+ * Phase 6f — ASD/service (সব factor = 1.0) combination-ও ডিফল্টে
+ * যোগ করা হয়েছে, LRFD সেটের পাশাপাশি enabled অবস্থায়। এগুলো member
+ * design এ ব্যবহৃত হয় না, শুধু isolated footing soil bearing check
+ * এর জন্য দরকার — কিন্তু আলাদা করে ইউজারকে যোগ করতে বলার বদলে
+ * ডিফল্টেই রাখা হচ্ছে যাতে ফুটিং ডিজাইন করার সময় reaction পাওয়া
+ * যায় কোনো বাড়তি সেটআপ ছাড়াই।
  */
 export function createDefaultLoadCombinationLibrary(): LoadCombinationLibrary {
   return {
-    combinations: generateDefaultLoadCombinations(),
+    combinations: [...generateDefaultLoadCombinations(), ...generateDefaultAsdLoadCombinations()],
     updatedAt: new Date().toISOString(),
   };
 }
