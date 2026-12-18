@@ -1,5 +1,10 @@
 # CivilOS — Structural Analysis & Design App
 
+> **Compute deployment status correction — 18 Dec 2026**
+>
+> The linked `SolversEngine` compute microservice has since passed its Dockerfile build and its first actual Railway deployment build, as confirmed by the project owner. Older solver README statements describing those steps as pending have been superseded. This confirms the container/deployment build path only; it does not certify every engineering calculation, code-compliance scenario, or live application-to-solver production workflow.
+
+
 Hub-integrated স্ট্রাকচারাল অ্যানালাইসিস অ্যাপ। Next.js + Firebase
 (Firestore/Auth/Storage), ভারী ক্যালকুলেশনের জন্য আলাদা compute
 microservice (দেখুন `civilos-structural-solver` repo — মূল প্ল্যানে
